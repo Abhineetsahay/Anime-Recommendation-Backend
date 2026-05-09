@@ -38,37 +38,76 @@ app.add_middleware(
 )
 
 
+# -----------------------------
+# GENRE MAP FOR JIKAN API
+# -----------------------------
+GENRE_MAP = {
+    "action": 1,
+    "adventure": 2,
+    "comedy": 4,
+    "drama": 8,
+    "fantasy": 10,
+    "horror": 14,
+    "mystery": 7,
+    "romance": 22,
+    "sci-fi": 24,
+    "slice of life": 36,
+    "sports": 30,
+    "supernatural": 37,
+    "thriller": 41,
+}
+
+
 def convert_numpy_types(obj):
     """Convert numpy types to native Python types for JSON serialization"""
+
     import numpy as np
     import math
 
     if isinstance(obj, dict):
         return {key: convert_numpy_types(value) for key, value in obj.items()}
+
     elif isinstance(obj, list):
         return [convert_numpy_types(item) for item in obj]
+
     elif isinstance(obj, np.integer):
         return int(obj)
+
     elif isinstance(obj, np.floating):
         val = float(obj)
+
         if math.isnan(val) or math.isinf(val):
             return None
+
         return val
+
     elif isinstance(obj, float):
+
         if math.isnan(obj) or math.isinf(obj):
             return None
+
         return obj
+
     elif isinstance(obj, np.ndarray):
         return obj.tolist()
+
     else:
         return obj
 
 
+# -----------------------------
+# FUZZY TITLE MATCH
+# -----------------------------
 def find_closest_title(title):
 
     titles = df["title_english"].fillna("").tolist()
 
-    match = process.extractOne(title, titles, scorer=fuzz.WRatio, score_cutoff=70)
+    match = process.extractOne(
+        title,
+        titles,
+        scorer=fuzz.WRatio,
+        score_cutoff=70,
+    )
 
     if match:
         return match[0]
@@ -76,15 +115,27 @@ def find_closest_title(title):
     return None
 
 
+# -----------------------------
+# ONLINE TITLE SEARCH
+# -----------------------------
 def search_anime_online(title, top_n=5):
-    """Fallback: search MAL via Jikan API"""
-    url = f"https://api.jikan.moe/v4/anime?q={title}&limit={top_n}&order_by=score&sort=desc"
+
+    url = (
+        f"https://api.jikan.moe/v4/anime"
+        f"?q={title}&limit={top_n}&order_by=score&sort=desc"
+    )
+
     try:
-        response = requests.get(url, timeout=5)
+
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+
         data = response.json()
 
         results = []
+
         for anime in data.get("data", []):
+
             results.append(
                 {
                     "mal_id": anime.get("mal_id"),
@@ -100,18 +151,92 @@ def search_anime_online(title, top_n=5):
                     "type": anime.get("type"),
                 }
             )
+
         return results
+
     except Exception as e:
-        return f"Online search failed: {e}"
+
+        print("Online title search failed:", e)
+
+        return []
 
 
+# -----------------------------
+# ONLINE GENRE SEARCH
+# -----------------------------
+def search_by_genres_online(genres_input, top_n=10):
+
+    genre_ids = []
+
+    for genre in genres_input:
+
+        genre = genre.lower().strip()
+
+        if genre in GENRE_MAP:
+            genre_ids.append(str(GENRE_MAP[genre]))
+
+    if not genre_ids:
+        return []
+
+    genres_param = ",".join(genre_ids)
+
+    url = (
+        f"https://api.jikan.moe/v4/anime"
+        f"?genres={genres_param}"
+        f"&order_by=score"
+        f"&sort=desc"
+        f"&limit={top_n}"
+    )
+
+    try:
+
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+
+        data = response.json()
+
+        results = []
+
+        for anime in data.get("data", []):
+
+            results.append(
+                {
+                    "mal_id": anime.get("mal_id"),
+                    "title": anime.get("title"),
+                    "title_english": anime.get("title_english"),
+                    "images": anime.get("images", {}),
+                    "score": anime.get("score"),
+                    "genres": anime.get("genres", []),
+                    "synopsis": anime.get("synopsis"),
+                    "episodes": anime.get("episodes"),
+                    "status": anime.get("status"),
+                    "year": anime.get("year"),
+                    "type": anime.get("type"),
+                }
+            )
+
+        return results
+
+    except Exception as e:
+
+        print("Online genre search failed:", e)
+
+        return []
+
+
+# -----------------------------
+# TITLE RECOMMENDATION
+# -----------------------------
 def get_recommendations(title, top_n=5):
 
     best_match = find_closest_title(title)
 
     if not best_match:
+
         print(f"'{title}' not found locally. Searching online...")
+
         online_results = search_anime_online(title, top_n)
+
         return {
             "input": title,
             "matched": None,
@@ -121,14 +246,22 @@ def get_recommendations(title, top_n=5):
 
     idx = df[df["title_english"] == best_match].index[0]
 
-    distances, indices = knn.kneighbors(final_matrix[idx], n_neighbors=top_n + 20)
+    distances, indices = knn.kneighbors(
+        final_matrix[idx],
+        n_neighbors=top_n + 20,
+    )
 
     recommendations = []
 
     for i, dist in zip(indices[0][1:], distances[0][1:]):
+
         candidate_title = df.iloc[i]["title_english"]
 
-        similarity_to_input = fuzz.WRatio(best_match.lower(), candidate_title.lower())
+        similarity_to_input = fuzz.WRatio(
+            best_match.lower(),
+            candidate_title.lower(),
+        )
+
         if similarity_to_input > 75:
             continue
 
@@ -137,7 +270,11 @@ def get_recommendations(title, top_n=5):
         recommendations.append(
             {
                 "title": anime.get("title_english"),
-                "score": (float(anime["score"]) if pd.notna(anime["score"]) else None),
+                "score": (
+                    float(anime["score"])
+                    if pd.notna(anime["score"])
+                    else None
+                ),
                 "genres": anime.get("genres"),
                 "type": anime.get("type"),
                 "episodes": anime.get("episodes"),
@@ -164,70 +301,126 @@ def get_recommendations(title, top_n=5):
     )
 
 
+# -----------------------------
+# LOCAL GENRE RECOMMENDATION
+# -----------------------------
 def genre_recommendation(genres_input, top_n=5, min_score=7.0):
-    """
-    Recommend anime by genre(s).
-    genres_input: str or list — e.g. "Action" or ["Action", "Comedy"]
-    Returns a dict with 'is_exact_match', 'results', etc.
-    """
+
     if isinstance(genres_input, str):
         genres_input = [g.strip() for g in genres_input.split(",")]
 
     genres_input = [g.lower() for g in genres_input]
 
     def matches_genres(row_genres):
+
+        if pd.isna(row_genres):
+            return False
+
         row_genres_lower = row_genres.lower()
+
         return all(g in row_genres_lower for g in genres_input)
 
     filtered_df = df[df["genres"].apply(matches_genres)].copy()
+
     is_exact_match = True
 
+    # fallback to ANY genre match
     if filtered_df.empty:
+
         filtered_df = df[
-            df["genres"].apply(lambda x: any(g in x.lower() for g in genres_input))
+            df["genres"].apply(
+                lambda x: (
+                    any(g in str(x).lower() for g in genres_input)
+                    if pd.notna(x)
+                    else False
+                )
+            )
         ].copy()
+
         is_exact_match = False
 
         if filtered_df.empty:
+
             return {
                 "is_exact_match": False,
                 "message": f"No anime found for genres: {genres_input}",
-                "results": None,
+                "recommendations": None,
             }
 
-        print(f"Exact match not found. Showing results with any of: {genres_input}")
+        print(
+            f"Exact match not found. "
+            f"Showing partial matches for: {genres_input}"
+        )
 
     filtered_df = filtered_df[filtered_df["score"] >= min_score]
 
     if filtered_df.empty:
+
         return {
             "is_exact_match": False,
-            "message": f"No anime found with score >= {min_score}. Try lowering min_score.",
-            "results": None,
+            "message": (
+                f"No anime found with score >= {min_score}. "
+                f"Try lowering min_score."
+            ),
+            "recommendations": None,
         }
 
-    filtered_df = filtered_df.sort_values("score", ascending=False)
+    filtered_df = filtered_df.sort_values(
+        "score",
+        ascending=False,
+    )
 
     results = []
+
     for _, row in filtered_df.head(top_n).iterrows():
-        # Parse genres string to array of objects
+
         genres_list = []
+
         if pd.notna(row["genres"]) and row["genres"]:
-            for idx, genre_name in enumerate(str(row["genres"]).split(", ")):
-                genres_list.append({"mal_id": idx + 1, "name": genre_name.strip()})
+
+            for idx, genre_name in enumerate(
+                str(row["genres"]).split(", ")
+            ):
+
+                genres_list.append(
+                    {
+                        "mal_id": idx + 1,
+                        "name": genre_name.strip(),
+                    }
+                )
 
         results.append(
             {
                 "mal_id": row.get("mal_id"),
                 "title": row.get("title"),
                 "title_english": row.get("title_english"),
-                "images": {"jpg": {"large_image_url": row.get("image_url", "")}},
-                "score": float(row["score"]) if pd.notna(row["score"]) else None,
+                "images": {
+                    "jpg": {
+                        "large_image_url": row.get("image_url", "")
+                    }
+                },
+                "score": (
+                    float(row["score"])
+                    if pd.notna(row["score"])
+                    else None
+                ),
                 "genres": genres_list,
-                "synopsis": str(row.get("synopsis", ""))[:500] if pd.notna(row.get("synopsis")) else "",
-                "episodes": int(row["episodes"]) if pd.notna(row["episodes"]) else None,
+                "synopsis": (
+                    str(row.get("synopsis", ""))[:500]
+                    if pd.notna(row.get("synopsis"))
+                    else ""
+                ),
+                "episodes": (
+                    int(row["episodes"])
+                    if pd.notna(row["episodes"])
+                    else None
+                ),
                 "status": row.get("status"),
-                "year": int(row["year"]) if pd.notna(row["year"]) else None,
+                "year": (
+                    int(row["year"])
+                    if pd.notna(row["year"])
+                    else None
+                ),
                 "type": row.get("type"),
             }
         )
@@ -240,6 +433,9 @@ def genre_recommendation(genres_input, top_n=5, min_score=7.0):
     }
 
 
+# -----------------------------
+# ROUTES
+# -----------------------------
 @app.get("/")
 def home():
 
@@ -247,7 +443,10 @@ def home():
 
 
 @app.get("/recommend")
-def recommend(title: str = Query(...), top_n: int = Query(5)):
+def recommend(
+    title: str = Query(...),
+    top_n: int = Query(5),
+):
 
     result = get_recommendations(title, top_n)
 
@@ -255,17 +454,32 @@ def recommend(title: str = Query(...), top_n: int = Query(5)):
 
 
 @app.get("/recommend-by-genre")
-@app.post("/recommend-by-genre")
 def recommend_by_genre(
-    genres: List[str] = Query(...), top_n: int = Query(10), min_score: float = Query(7.0)
+    genres: List[str] = Query(...),
+    top_n: int = Query(10),
+    min_score: float = Query(7.0),
 ):
 
     genres_str = ",".join(genres)
-    result = genre_recommendation(genres_str, top_n, min_score)
 
-    if result.get("results") is None:
-        print(f"No local results for genres: {genres}. Searching online...")
-        online_results = search_anime_online(" ".join(genres), top_n)
+    result = genre_recommendation(
+        genres_str,
+        top_n,
+        min_score,
+    )
+
+    if result.get("recommendations") is None:
+
+        print(
+            f"No local results for genres: {genres}. "
+            f"Searching online..."
+        )
+
+        online_results = search_by_genres_online(
+            genres,
+            top_n,
+        )
+
         return convert_numpy_types(
             {
                 "genres": genres_str,
@@ -273,30 +487,26 @@ def recommend_by_genre(
                 "recommendations": online_results,
             }
         )
-    if not result.get("is_exact_match", False):
-        print(f"Exact match not found for genres: {genres}. Searching online...")
-        online_results = search_anime_online(" ".join(genres), top_n)
-        return convert_numpy_types(
-            {
-                "genres": genres_str,
-                "source": "online",
-                "recommendations": online_results,
-            }
-        )
 
+    # RETURN LOCAL RESULTS
     return convert_numpy_types(
         {
             "genres": genres_str,
-            "source": "local",
+            "source": (
+                "local_exact"
+                if result["is_exact_match"]
+                else "local_partial"
+            ),
             "recommendations": result["recommendations"],
         }
     )
 
 
-@app.get("/top")
-def top_anime(limit: int = 10):
 
-    top_df = df.sort_values(by="score", ascending=False).head(limit)
+    top_df = df.sort_values(
+        by="score",
+        ascending=False,
+    ).head(limit)
 
     results = []
 
@@ -305,7 +515,11 @@ def top_anime(limit: int = 10):
         results.append(
             {
                 "title": anime.get("title_english"),
-                "score": (float(anime["score"]) if pd.notna(anime["score"]) else None),
+                "score": (
+                    float(anime["score"])
+                    if pd.notna(anime["score"])
+                    else None
+                ),
                 "genres": anime.get("genres"),
                 "type": anime.get("type"),
             }
@@ -314,14 +528,15 @@ def top_anime(limit: int = 10):
     return convert_numpy_types({"results": results})
 
 
-@app.get("/search")
-def search_anime(query: str):
 
     query = query.lower()
 
-    matches = df[df["title_english"].fillna("").str.lower().str.contains(query)].head(
-        20
-    )
+    matches = df[
+        df["title_english"]
+        .fillna("")
+        .str.lower()
+        .str.contains(query)
+    ].head(20)
 
     results = []
 
@@ -330,12 +545,14 @@ def search_anime(query: str):
         results.append(
             {
                 "title": anime.get("title_english"),
-                "score": (float(anime["score"]) if pd.notna(anime["score"]) else None),
+                "score": (
+                    float(anime["score"])
+                    if pd.notna(anime["score"])
+                    else None
+                ),
                 "genres": anime.get("genres"),
                 "type": anime.get("type"),
             }
         )
 
     return convert_numpy_types({"results": results})
-
-
