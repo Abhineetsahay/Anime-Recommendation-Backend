@@ -489,6 +489,7 @@ def recommend_by_genre(
         )
 
     # RETURN LOCAL RESULTS
+    print(result);
     return convert_numpy_types(
         {
             "genres": genres_str,
